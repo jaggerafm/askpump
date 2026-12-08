@@ -1,0 +1,26 @@
+[Unit]
+Description=askpump: Pump coin launcher, creator rewards and rent reclaim (Next.js)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=askpumpweb
+Group=askpumpweb
+WorkingDirectory=/opt/askpump-launch/current
+EnvironmentFile=/etc/askpump-launch.env
+ExecStart=/opt/node22/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3427
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# Coin images and metadata (MEDIA_DIR). Launched coins link to these files for good.
+ReadWritePaths=/var/lib/askpump-launch
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

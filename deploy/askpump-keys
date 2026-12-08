@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Sets askpump's optional keys, checks them, and restarts the site. Neither
+# is needed for the site to work: without a Pinata key coin images are kept
+# on this server, and without an RPC URL the public Solana endpoint is used.
+# Run it yourself in a terminal; what you paste is never shown or logged:
+#
+#   ssh -t root@<server> askpump-keys
+#
+# Press Enter at a prompt to leave that setting as it is.
+set -euo pipefail
+ENV_FILE=/etc/askpump-launch.env
+[ "$(id -u)" = 0 ] || { echo "Run as root."; exit 1; }
+[ -t 0 ] || { echo "Run this in an interactive terminal: ssh -t root@<server> askpump-keys"; exit 1; }
+
+current() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
+state() { [ -n "$(current "$1")" ] && echo "set" || echo "empty"; }
+
+echo "askpump settings ($ENV_FILE)"
+echo "  PINATA_JWT: $(state PINATA_JWT)   (optional: stores coin images on IPFS instead of on this server)"
+case "$(current RPC_URL)" in
+  *api.mainnet-beta.solana.com*) echo "  RPC_URL: public default (rate-limited)" ;;
+  "") echo "  RPC_URL: empty" ;;
+  *) echo "  RPC_URL: custom" ;;
+esac
+echo
+
+read -rsp "Paste the Pinata JWT (hidden), or Enter to keep: " jwt; echo
+read -rsp "Paste the Solana RPC URL (hidden), or Enter to keep: " rpc; echo
+jwt="$(printf %s "$jwt" | tr -d '[:space:]')"
+rpc="$(printf %s "$rpc" | tr -d '[:space:]')"
+
+if [ -n "$jwt" ]; then
+  [[ "$jwt" =~ ^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] ||
+    { echo "That does not look like a Pinata JWT (it starts with eyJ and has two dots). Nothing changed."; exit 1; }
+  code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 -H "Authorization: Bearer $jwt" \
+    https://api.pinata.cloud/data/testAuthentication || true)
+  [ "$code" = 200 ] || { echo "Pinata rejected that key (HTTP $code). Nothing changed."; exit 1; }
+  echo "Pinata key: accepted by Pinata."
+fi
+
+if [ -n "$rpc" ]; then
+  [[ "$rpc" =~ ^https://[A-Za-z0-9._~:/?=\&%-]+$ ]] || { echo "The RPC URL must start with https://. Nothing changed."; exit 1; }
+  genesis=$(curl -s -m 20 -H 'content-type: application/json' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"getGenesisHash"}' "$rpc" || true)
+  case "$genesis" in
+    *5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d*) echo "RPC URL: answers as Solana mainnet." ;;
+    *) echo "That RPC URL did not answer as Solana mainnet. Nothing changed."; exit 1 ;;
+  esac
+fi
+
+[ -n "$jwt$rpc" ] || { echo "Nothing entered; nothing changed."; exit 0; }
+
+umask 077
+tmp=$(mktemp "$ENV_FILE.XXXXXX")
+NEW_JWT="$jwt" NEW_RPC="$rpc" awk '
+  BEGIN { jwt = ENVIRON["NEW_JWT"]; rpc = ENVIRON["NEW_RPC"] }
+  /^PINATA_JWT=/ && jwt != "" { print "PINATA_JWT=" jwt; seenJwt = 1; next }
+  /^RPC_URL=/ && rpc != "" { print "RPC_URL=" rpc; seenRpc = 1; next }
+  { print }
+  END {
+    if (jwt != "" && !seenJwt) print "PINATA_JWT=" jwt
+    if (rpc != "" && !seenRpc) print "RPC_URL=" rpc
+  }' "$ENV_FILE" > "$tmp"
+chown root:root "$tmp"; chmod 600 "$tmp"
+mv "$tmp" "$ENV_FILE"
+
+systemctl restart askpump-launch
+sleep 3
+if [ "$(systemctl is-active askpump-launch)" = active ] &&
+  curl -fsS -o /dev/null -m 15 http://127.0.0.1:3427/; then
+  echo "Saved and restarted. Coin images are stored $([ -n "$(current PINATA_JWT)" ] && echo "on IPFS through Pinata" || echo "on this server")."
+else
+  echo "The site did not come back up. Check: journalctl -u askpump-launch -n 30"
+  exit 1
+fi
